@@ -4983,6 +4983,11 @@ impl AppWindow {
             }
         }
         let head = head.child(self.render_slot(&format!("{}#frame", n.id), cx));
+        let head = if self.titlebar() == crate::layout::Titlebar::Layout && !h.hover() && !h.bottom() {
+            self.window_drag(head, cx)
+        } else {
+            head
+        };
         if h.hover() {
             let head = head.absolute().left_0().right_0().opacity(0.).group_hover(group, |s| s.opacity(1.));
             let head = if h.bottom() { head.bottom_0() } else { head.top_0() };
