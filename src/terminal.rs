@@ -2854,13 +2854,11 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let cell = g.cell;
     let metrics = cell_metrics(window);
     let (pad_x, pad_y) = pad();
-    // Rows rarely fill the height exactly: split what's left above and below.
-    let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
     let scale = window.scale_factor();
     let frame = frame.unwrap_or_else(|| g.vt.frame());
     let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
-    let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
+    let origin = bounds.origin + point(px(pad_x), px(pad_y));
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
     let held = g.vt.render_hold_deadline().is_some();
@@ -2972,7 +2970,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
 
     let mut selection = Vec::new();
-    for (y, (_, ops, _)) in painted.iter().enumerate() {
+    for (y, (row, ops, _)) in painted.iter().enumerate() {
         for op in ops {
             if let RowOp::Bg { from, to, color, selected } = op {
                 let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
@@ -2983,6 +2981,14 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                     window.paint_quad(quad);
                 }
             }
+        }
+        let right = origin.x + cell.width * row.len() as f32;
+        if padding.is_none()
+            && right < bounds.right()
+            && let Some(bg) = row.last().and_then(|c| c.bg).filter(|bg| *bg != frame.bg)
+        {
+            let b = Bounds::new(point(right, origin.y + cell.height * y as f32), size(bounds.right() - right, cell.height));
+            window.paint_quad(fill(b, hsla(bg)));
         }
     }
     paint_images(ImageLayer::BelowText, window);
