@@ -192,9 +192,16 @@ struct Grid {
     painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
 }
 
+struct ResizeLock {
+    freeze: bool,
+    since: Instant,
+}
+
 pub struct TerminalView {
     pub address: String,
     pub title: String,
+    resize_lock: Option<ResizeLock>,
+    told: Option<(u16, u16)>,
     pub ended: Option<String>,
     /// The core connection dropped; waiting to reattach.
     pub lost: bool,
@@ -385,6 +392,8 @@ impl TerminalView {
         let mut view = TerminalView {
             address: address.clone(),
             title: address.clone(),
+            resize_lock: None,
+            told: None,
             ended: None,
             lost: false,
             selecting: false,
@@ -470,6 +479,7 @@ impl TerminalView {
     /// take seconds, and the window must keep drawing meanwhile.
     fn connect(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
         self._render_hold = None;
+        self.told = None;
         let fit_ready = {
             let mut g = self.grid.borrow_mut();
             g.leads = None;
@@ -798,8 +808,43 @@ impl TerminalView {
 
 
     /// Sizes a terminal that isn't on screen as its pane would be (`AppWindow::fit_hidden_tabs`).
-    pub fn fit(&self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
+    pub fn fit(&mut self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
+        // A pane too small to read keeps the program's last size: telling it 2 columns
+        // makes programs print wrapped output that stays in their scrollback.
+        if cols < 12 || rows < 3 {
+            return;
+        }
+        // A slide holds a pane for 160 ms; anything much older is a release that
+        // never came. Without this the grid would stay at an old size while the
+        // program drew at the new one.
+        if self.resize_lock.as_ref().is_some_and(|lock| lock.since.elapsed() > Duration::from_millis(2000)) {
+            self.resize_lock = None;
+        }
+        // A slide holds every pane's grid, so the program hears one size when it
+        // lands instead of one per frame. The freeze flag is the same for all
+        // panes today; the lock itself is enough.
+        if let Some(lock) = &self.resize_lock {
+            let _ = lock.freeze;
+            return;
+        }
         self.grid.borrow_mut().fit(cols, rows, cell, scale);
+        self.told = Some((cols, rows));
+    }
+
+    pub(crate) fn settle(&mut self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
+        self.resize_lock = None;
+        self.fit(cols, rows, cell, scale);
+    }
+
+    pub(crate) fn lock_resize(&mut self, freeze: bool) {
+        self.resize_lock = Some(ResizeLock { freeze, since: Instant::now() });
+    }
+
+    pub(crate) fn unlock_resize(&mut self, forget_told: bool) {
+        self.resize_lock = None;
+        if forget_told {
+            self.told = None;
+        }
     }
 
     pub fn on_screen_this_frame(&self) -> bool {
@@ -3273,7 +3318,6 @@ impl Render for TerminalView {
         let (link, spans) = found.unzip();
         self.link = link;
         self.grid.borrow_mut().link_spans = spans.unwrap_or_default();
-        let grid = self.grid.clone();
         let grid_paint = self.grid.clone();
         let fit_view = cx.entity().downgrade();
         let selection_view = fit_view.clone();
@@ -3401,28 +3445,34 @@ impl Render for TerminalView {
             }))
             .child(
                 canvas(
-                    move |bounds, window, _cx| {
+                    move |bounds, window, cx| {
                         let (cols, rows) = grid_size(bounds.size, cell);
-                        let mut grid = grid.borrow_mut();
-                        grid.fit(cols, rows, cell, window.scale_factor());
-                        let foreign = grid.show_fit();
-                        if show_fit != foreign {
+                        let scale = window.scale_factor();
+                        let (frame, content, foreign, notify) = fit_view
+                            .update(cx, |view, _| {
+                                view.fit(cols, rows, cell, scale);
+                                let mut grid = view.grid.borrow_mut();
+                                let foreign = grid.show_fit();
+                                let mut content = bounds;
+                                if foreign {
+                                    let (pad_x, pad_y) = pad();
+                                    if grid.vt.cols < cols {
+                                        content.size.width = (cell.width * f32::from(grid.vt.cols) + px(2.0 * pad_x)).min(bounds.size.width);
+                                    }
+                                    if grid.vt.rows < rows {
+                                        content.size.height = (cell.height * f32::from(grid.vt.rows) + px(2.0 * pad_y)).min(bounds.size.height);
+                                    }
+                                }
+                                (grid.frame_for_padding(), content, foreign, foreign != show_fit)
+                            })
+                            .unwrap_or((None, bounds, false, false));
+                        if notify {
                             let view = fit_view.clone();
                             window.on_next_frame(move |_, cx| {
                                 let _ = view.update(cx, |_, cx| cx.notify());
                             });
                         }
-                        let mut content = bounds;
-                        if foreign {
-                            let (pad_x, pad_y) = pad();
-                            if grid.vt.cols < cols {
-                                content.size.width = (cell.width * f32::from(grid.vt.cols) + px(2.0 * pad_x)).min(bounds.size.width);
-                            }
-                            if grid.vt.rows < rows {
-                                content.size.height = (cell.height * f32::from(grid.vt.rows) + px(2.0 * pad_y)).min(bounds.size.height);
-                            }
-                        }
-                        (grid.frame_for_padding(), content, foreign)
+                        (frame, content, foreign)
                     },
                     move |bounds, (frame, content, foreign), window, cx| {
                         window.with_content_mask(Some(ContentMask { bounds: content }), |window| {
@@ -3822,6 +3872,43 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(ends.read_with(cx, |count, _| *count), 1);
+    }
+
+    #[gpui::test]
+    fn a_degenerate_size_keeps_the_program_size(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 40), cx));
+        cx.run_until_parked();
+        terminal.update(cx, |terminal, _| terminal.fit(114, 30, size(px(8.), px(18.)), 1.));
+        let before = terminal.read_with(cx, |terminal, _| (terminal.dimensions(), terminal.told));
+        terminal.update(cx, |terminal, _| terminal.fit(2, 1, size(px(8.), px(18.)), 1.));
+        terminal.read_with(cx, |terminal, _| {
+            assert_eq!(terminal.dimensions(), (114, 30));
+            assert_eq!(terminal.told, before.1);
+            assert_eq!(terminal.told, Some((114, 30)));
+        });
+    }
+
+    #[gpui::test]
+    fn a_locked_pane_thaws_after_two_seconds_not_four_hundred_ms(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        use std::time::{Duration, Instant};
+
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 40), cx));
+        cx.run_until_parked();
+        terminal.update(cx, |terminal, _| {
+            terminal.lock_resize(true);
+            terminal.resize_lock.as_mut().unwrap().since = Instant::now() - Duration::from_millis(400);
+            terminal.fit(114, 30, size(px(8.), px(18.)), 1.);
+            assert!(terminal.resize_lock.is_some(), "a four-hundred-ms-old lock must still hold");
+            assert_eq!(terminal.dimensions(), (120, 40), "a frozen grid keeps its size");
+
+            terminal.resize_lock.as_mut().unwrap().since = Instant::now() - Duration::from_millis(2001);
+            terminal.fit(114, 30, size(px(8.), px(18.)), 1.);
+            assert!(terminal.resize_lock.is_none(), "a two-second-old lock must thaw");
+            assert_eq!(terminal.dimensions(), (114, 30));
+        });
     }
 
     #[gpui::test]
@@ -4906,11 +4993,11 @@ mod tests {
         ]).unwrap();
         let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
         let window = cx.open_window(size(px(160.), px(100.)), |window, cx| {
-            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (6, 3), cx));
+            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (12, 3), cx));
             let grid = view.read(cx).grid.clone();
+            view.update(cx, |view, _| view.fit(12, 3, size(px(9.), px(18.)), window.scale_factor()));
             {
                 let mut grid = grid.borrow_mut();
-                grid.fit(6, 3, size(px(9.), px(18.)), window.scale_factor());
                 let solid = |rgb: [u8; 3]| base64::engine::general_purpose::STANDARD.encode(rgb.repeat(16));
                 let blue = solid([0, 0, 255]);
                 let green = solid([0, 255, 0]);
