@@ -233,6 +233,18 @@ Show the previous tab.
 
 No arguments.
 
+## `tab.next_all`
+
+Show the next tab across spaces, in space order.
+
+No arguments.
+
+## `tab.prev_all`
+
+Show the previous tab across spaces, in space order.
+
+No arguments.
+
 ## `pane.zoom`
 
 Show only this pane of its tab, or all again.
@@ -384,6 +396,12 @@ Search the focused terminal's screen and scrollback; the find bar and query stay
 
 No arguments.
 
+## `terminal.clear`
+
+Clear the focused terminal's screen and scrollback in Herdr's view; the program keeps running and doesn't see it.
+
+No arguments.
+
 ## `agent.focus`
 
 Show an agent (sub-agents too).
@@ -448,27 +466,30 @@ Replace a personal layout tree; shipped layouts accept only click/look fields (n
 
 ## `layout.toggle`
 
-Hide or show a layout node.
+Hide or show a layout node (slide: true animates it).
 
 | Argument | Required |
 |---|---|
 | `id` | yes |
+| `slide` | no |
 
 ## `layout.show`
 
-Show a layout node.
+Show a layout node (slide: true animates it).
 
 | Argument | Required |
 |---|---|
 | `id` | yes |
+| `slide` | no |
 
 ## `layout.hide`
 
-Hide a layout node.
+Hide a layout node (slide: true animates it).
 
 | Argument | Required |
 |---|---|
 | `id` | yes |
+| `slide` | no |
 
 ## `layout.resize`
 
