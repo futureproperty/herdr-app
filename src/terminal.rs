@@ -51,8 +51,14 @@ fn pad() -> (f32, f32) {
     (p[0] * zoom, p[1] * zoom)
 }
 
-pub(crate) fn grid_size(bounds: Size<Pixels>, cell: Size<Pixels>) -> (u16, u16) {
-    let (px_, py_) = pad();
+/// A full-screen program draws its own frame: the padding would only shrink
+/// what it can show, so the alternate screen takes the whole pane.
+fn pad_for(alt: bool) -> (f32, f32) {
+    if alt { (0.0, 0.0) } else { pad() }
+}
+
+pub(crate) fn grid_size(bounds: Size<Pixels>, cell: Size<Pixels>, alt: bool) -> (u16, u16) {
+    let (px_, py_) = pad_for(alt);
     let cols = ((f32::from(bounds.width) - 2.0 * px_) / f32::from(cell.width)).floor().max(2.0) as u16;
     let rows = ((f32::from(bounds.height) - 2.0 * py_) / f32::from(cell.height)).floor().max(1.0) as u16;
     (cols, rows)
@@ -833,6 +839,12 @@ impl TerminalView {
 
     pub(crate) fn settle(&mut self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
         self.resize_lock = None;
+        // A full-screen program's grid is the whole pane, so the framed size a slide
+        // settles would shrink it (and the next paint would grow it back). The next
+        // paint fits the honest size: the pane's own bounds without the padding.
+        if self.grid.borrow().vt.rendered_alt_screen() {
+            return;
+        }
         self.fit(cols, rows, cell, scale);
     }
 
@@ -2887,7 +2899,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let mut g = grid.borrow_mut();
     let cell = g.cell;
     let metrics = cell_metrics(window);
-    let (pad_x, pad_y) = pad();
+    let (pad_x, pad_y) = pad_for(g.vt.rendered_alt_screen());
     let scale = window.scale_factor();
     let frame = frame.unwrap_or_else(|| g.vt.frame());
     let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
@@ -3014,12 +3026,15 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                 }
             }
         }
+        // The grid's right edge to the padding's start: the leftover pixels take the row's
+        // color, and the padding stays the margin it is on the left.
         let right = origin.x + cell.width * row.len() as f32;
+        let slack_end = bounds.right() - px(pad_x);
         if padding.is_none()
-            && right < bounds.right()
+            && right < slack_end
             && let Some(bg) = row.last().and_then(|c| c.bg).filter(|bg| *bg != frame.bg)
         {
-            let b = Bounds::new(point(right, origin.y + cell.height * y as f32), size(bounds.right() - right, cell.height));
+            let b = Bounds::new(point(right, origin.y + cell.height * y as f32), size(slack_end - right, cell.height));
             window.paint_quad(fill(b, hsla(bg)));
         }
     }
@@ -3446,7 +3461,8 @@ impl Render for TerminalView {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        let (cols, rows) = grid_size(bounds.size, cell);
+                        let alt = fit_view.update(cx, |view, _| view.grid.borrow().vt.rendered_alt_screen()).unwrap_or(false);
+                        let (cols, rows) = grid_size(bounds.size, cell, alt);
                         let scale = window.scale_factor();
                         let (frame, content, foreign, notify) = fit_view
                             .update(cx, |view, _| {
@@ -3737,8 +3753,19 @@ impl Focusable for TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScrollTarget, pages_to_lines, scroll_target, scroll_state_changed};
+    use super::{ScrollTarget, grid_size, pages_to_lines, scroll_target, scroll_state_changed};
+    use gpui::{px, size};
     use serde_json::{Value, json};
+
+    #[test]
+    fn the_alternate_screen_takes_the_whole_pane() {
+        let cell = size(px(8.0), px(16.0));
+        let bounds = size(px(800.0), px(400.0));
+        let (main_cols, main_rows) = grid_size(bounds, cell, false);
+        let (alt_cols, alt_rows) = grid_size(bounds, cell, true);
+        assert_eq!(alt_cols, 100);
+        assert!(main_cols < alt_cols && main_rows < alt_rows, "{main_cols}x{main_rows} vs {alt_cols}x{alt_rows}");
+    }
 
     #[test]
     fn scroll_refreshes_only_when_leaving_or_reaching_end_or_alternate_screen() {

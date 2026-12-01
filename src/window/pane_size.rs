@@ -269,7 +269,7 @@ impl AppWindow {
         let (y, x) = padding(context);
         let size = inset(area, 2.0 * x * zoom, 2.0 * y * zoom);
         let size = pane_size(shown, size, pane, frame, focused, zoom)?;
-        Some(crate::terminal::grid_size(size, crate::terminal::cell_size(window)))
+        Some(crate::terminal::grid_size(size, crate::terminal::cell_size(window), false))
     }
 
     /// Use the full split layout even if it has never been drawn unzoomed.

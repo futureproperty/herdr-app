@@ -494,6 +494,7 @@ layout's look and a block can differ:
   like Ghostty's `adjust-cell-width` as a percentage (`-5%` is 0.95). Glyphs
   are placed in their cells as Ghostty places them.
 - `terminal_padding`: space around the terminal grid, in pixels at zoom 1.
+  A full-screen program on the alternate screen takes the whole pane instead, so the fill rules in the next paragraph never apply there.
   In tab panes with a square frame, full-screen programs on the alternate
   screen fill the padding with the terminal's default background unless one
   single color covers at least 80% of the visible cells. That color stays
