@@ -8821,11 +8821,13 @@ export default class Probe extends View {
             format!("\x1b[{row};1H\x1b[48;2;{rgb}m\x1b[2K")
         }).collect();
         output(cx, format!("\x1b[?1049h\x1b]11;#234567\x07{mixed}").as_bytes());
-        assert_eq!(crate::mods::shared("probe.color"), Some(json!(null)));
+        // Five cells: the top row is red, so the ground is red.
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!("#ad374f")));
         output(cx, b"\x1b[49m\x1b[2J");
         assert_eq!(crate::mods::shared("probe.color"), Some(json!("#234567")));
         output(cx, mixed.as_bytes());
-        assert_eq!(crate::mods::shared("probe.color"), Some(json!(null)));
+        // Five cells: the mixed screen still starts with a red top row.
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!("#ad374f")));
         output(cx, b"\x1b]111\x07");
         output(cx, format!("\x1b[?1049h{}", fill(rows, "24;87;149")).as_bytes());
         assert_eq!(crate::mods::shared("probe.color"), Some(json!("#185795")));

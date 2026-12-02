@@ -588,9 +588,9 @@ The tab block says how each pane of the shown tab is wrapped:
   `panes().find(p => p.pane === props().pane)?.program_background`, a live
   `#rrggbb` color including the pane's veil. It is null when the header did
   not opt in or the pane uses its usual fill. The header uses a program-set
-  default color only when default-background cells are the color that covers
-  the screen under the `terminal_padding` rule and the terminal is opaque.
-  On a mixed screen where no color wins, `program_background` is null.
+  default color when the five-cell ground says so: the top row's left, middle
+  and right, and the row above the status bar at its left and right, with no
+  majority keeping the previous answer.
   Keep an opted-in header mod's content inside its header row.
   The mod's own background still draws over the app's fill. `position`: `top` or
   `bottom`; `reveal: "hover"` shows it only while the pointer is on the pane,
