@@ -322,7 +322,7 @@ impl Grid {
             return None;
         }
         let frame = self.vt.frame();
-        padding.choice = frame.alt_screen.then(|| padding_background(&frame, padding.choice)).flatten();
+        padding.choice = frame.alt_screen.then(|| ground_bg(&frame, padding.choice)).flatten();
         padding.background = match padding.choice {
             Some(Some(color)) => Some(color),
             Some(None) if frame.bg != vt::theme().bg && crate::settings::get().terminal_opacity == 1. => Some(frame.bg),
@@ -2769,46 +2769,65 @@ enum GridEdge {
     Right,
 }
 
+/// The backdrop a program paints its screen with, judged from five widely
+/// spaced cells: the top row's left, middle and right, and the row above the
+/// status bar at its left and right. A shell's sparse colors lose to the
+/// terminal's own background, and a popup over the middle leaves the ground
+/// around it alone. No majority keeps the previous answer.
+fn ground_bg(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Option<Option<Rgb>> {
+    let fallback = frame.bg;
+    let mut votes = [(Rgb(0, 0, 0), 0u8, 0u8); 5];
+    let mut used = 0;
+    let mut add = |color: Rgb, top: bool| {
+        if let Some(vote) = votes[..used].iter_mut().find(|vote| vote.0 == color) {
+            vote.1 += 1;
+            vote.2 += u8::from(top);
+        } else {
+            votes[used] = (color, 1, u8::from(top));
+            used += 1;
+        }
+    };
+    if let Some(row) = frame.rows.first().filter(|row| !row.is_empty()) {
+        let right = row.len() - 1;
+        for x in [0, row.len() / 2, right] {
+            add(row[x].bg.unwrap_or(fallback), true);
+        }
+    }
+    if frame.rows.len() >= 3 {
+        let row = &frame.rows[frame.rows.len() - 2];
+        if let Some(first) = row.first() {
+            add(first.bg.unwrap_or(fallback), false);
+        }
+        if let Some(last) = row.last() {
+            add(last.bg.unwrap_or(fallback), false);
+        }
+    }
+    let mut best: Option<(Rgb, u8, u8)> = None;
+    let mut tied = false;
+    for vote in &votes[..used] {
+        match best {
+            None => {
+                best = Some(*vote);
+                tied = false;
+            }
+            Some(current) if (vote.1, vote.2) > (current.1, current.2) => {
+                best = Some(*vote);
+                tied = false;
+            }
+            Some(current) if (vote.1, vote.2) == (current.1, current.2) => tied = true,
+            Some(_) => {}
+        }
+    }
+    match best {
+        Some((color, count, _)) if count >= 2 && !tied => Some((color != fallback).then_some(color)),
+        _ => previous,
+    }
+}
+
 const BAND_CELLS: usize = 4;
 
 #[cfg(test)]
 mod padding_tests;
-
-fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Option<Option<Rgb>> {
-    let (top, rest) = frame.rows.split_first()?;
-    if let Some(previous) = previous {
-        let (bottom, middle) = rest.split_last().map_or((&[][..], rest), |(row, rest)| (row.as_slice(), rest));
-        let perimeter = top.iter().chain(bottom).chain(middle.iter().flat_map(|row| {
-            row.first().into_iter().chain(row.last().filter(|_| row.len() > 1))
-        }));
-        let (matches, total) = perimeter.fold((0, 0), |(matches, total), cell| {
-            (matches + usize::from(cell.bg == previous), total + 1)
-        });
-        // A popup can cover the interior without changing the surrounding surface.
-        if matches >= BAND_CELLS && matches * 5 >= total * 4 {
-            return Some(previous);
-        }
-    }
-
-    let cells = || frame.rows.iter().flat_map(|row| row.iter());
-    let (mut candidate, mut votes, mut retained, mut total) = (None, 0, 0, 0);
-    for cell in cells() {
-        total += 1;
-        retained += usize::from(Some(cell.bg) == previous);
-        if votes == 0 {
-            (candidate, votes) = (cell.bg, 1);
-        } else if cell.bg == candidate {
-            votes += 1;
-        } else {
-            votes -= 1;
-        }
-    }
-    if retained >= BAND_CELLS && retained * 10 >= total * 7 {
-        return previous;
-    }
-    let matches = cells().filter(|cell| cell.bg == candidate).count();
-    (matches >= BAND_CELLS && matches * 5 >= total * 4).then_some(candidate)
-}
 
 fn padding_edge_band(len: usize, background: impl Fn(usize) -> Option<Rgb>, base: Option<Rgb>) -> Option<Option<Rgb>> {
     let mut band = None;
@@ -5778,7 +5797,7 @@ mod tests {
             let frame = vt.frame();
             let mut runs = Vec::new();
             if frame.alt_screen {
-                padding_runs(&frame, padding_background(&frame, None).flatten(), |edge, cells, color| runs.push((edge, cells, color)));
+                padding_runs(&frame, ground_bg(&frame, None).flatten(), |edge, cells, color| runs.push((edge, cells, color)));
             }
             runs
         };
@@ -5814,53 +5833,40 @@ mod tests {
     }
 
     #[test]
-    fn the_base_color_stays_through_small_changes_in_coverage() {
+    fn the_ground_follows_the_top_row() {
         use super::*;
         let mut vt = Vt::new(10, 10);
-        let blue = Some(Rgb(24, 87, 149));
-        vt.write(b"\x1b[?1049h");
-        for row in 1..=7 {
-            vt.write(format!("\x1b[{row};1H\x1b[48;2;24;87;149m\x1b[2K").as_bytes());
-        }
-        let mut base = padding_background(&vt.frame(), None);
-        assert_eq!(base, None);
-        vt.write(b"\x1b[8;1H\x1b[48;2;24;87;149m\x1b[2K");
-        base = padding_background(&vt.frame(), base);
-        assert_eq!(base, Some(blue));
-        for _ in 0..3 {
-            vt.write(b"\x1b[8;1H\x1b[49m\x1b[2K");
-            base = padding_background(&vt.frame(), base);
-            assert_eq!(base, Some(blue));
-            vt.write(b"\x1b[8;1H\x1b[48;2;24;87;149m\x1b[2K");
-            base = padding_background(&vt.frame(), base);
-            assert_eq!(base, Some(blue));
-        }
-        vt.write(b"\x1b[7;1H\x1b[49m\x1b[2K\x1b[8;1H\x1b[2K");
-        base = padding_background(&vt.frame(), base);
-        assert_eq!(base, None);
-        vt.write(b"\x1b[7;1H\x1b[48;2;24;87;149m\x1b[2K");
-        assert_eq!(padding_background(&vt.frame(), base), None);
+        let blue = Rgb(24, 87, 149);
+        vt.write(b"\x1b[?1049h\x1b[1;1H\x1b[48;2;24;87;149m\x1b[2K");
+        assert_eq!(ground_bg(&vt.frame(), None), Some(Some(blue)));
+        vt.write(b"\x1b[8;1H\x1b[48;2;173;55;79m\x1b[2K");
+        assert_eq!(ground_bg(&vt.frame(), Some(Some(blue))), Some(Some(blue)));
+        vt.write(b"\x1b[1;1H\x1b[49m\x1b[2K");
+        assert_eq!(ground_bg(&vt.frame(), Some(Some(blue))), Some(None));
     }
 
     #[test]
-    fn periodic_scrolling_rows_keep_the_majority_background() {
+    fn the_ground_follows_the_top_row_while_scrolling() {
         use super::*;
         let mut vt = Vt::new(100, 80);
         vt.write(b"\x1b[?1049h");
+        let blue = Rgb(24, 87, 149);
+        let red = Rgb(173, 55, 79);
+        let color = |logical_row| if logical_row % 5 == 3 { red } else { blue };
         let draw_row = |vt: &mut Vt, row, logical_row| {
-            let sgr = if logical_row % 5 == 3 { "173;55;79" } else { "24;87;149" };
-            vt.write(format!("\x1b[{row};1H\x1b[48;2;{sgr}m\x1b[2K").as_bytes());
+            let color = color(logical_row);
+            vt.write(format!("\x1b[{row};1H\x1b[48;2;{};{};{}m\x1b[2K", color.0, color.1, color.2).as_bytes());
         };
         for row in 1..=80 {
             draw_row(&mut vt, row, row);
         }
-        let blue = Some(Some(Rgb(24, 87, 149)));
-        assert_eq!(padding_background(&vt.frame(), None), blue);
+        let mut base = ground_bg(&vt.frame(), None);
+        assert_eq!(base, Some(Some(color(1))));
         for offset in 1..=5 {
             vt.write(b"\x1b[1S");
             draw_row(&mut vt, 80, 80 + offset);
-            assert_eq!(padding_background(&vt.frame(), blue), blue);
-            assert_eq!(padding_background(&vt.frame(), None), blue);
+            base = ground_bg(&vt.frame(), base);
+            assert_eq!(base, Some(Some(color(1 + offset))));
         }
     }
 
@@ -5870,15 +5876,15 @@ mod tests {
         let mut vt = Vt::new(100, 40);
         vt.write(b"\x1b[?1049h\x1b[48;2;24;87;149m\x1b[2J");
         let blue = Some(Some(Rgb(24, 87, 149)));
-        let base = padding_background(&vt.frame(), None);
+        let base = ground_bg(&vt.frame(), None);
         assert_eq!(base, blue);
         let popup = " ".repeat(90);
         for row in 4..=37 {
             vt.write(format!("\x1b[{row};6H\x1b[48;2;173;55;79m{popup}").as_bytes());
         }
         let frame = vt.frame();
-        assert_eq!(padding_background(&frame, None), None);
-        assert_eq!(padding_background(&frame, base), blue);
+        assert_eq!(ground_bg(&frame, None), blue);
+        assert_eq!(ground_bg(&frame, base), blue);
     }
 
     #[test]
@@ -5901,20 +5907,20 @@ mod tests {
     }
 
     #[test]
-    fn a_mixed_screen_keeps_the_default_background() {
+    fn a_colored_top_row_becomes_the_ground() {
         use super::*;
         let mut vt = Vt::new(8, 6);
         vt.write(b"\x1b[?1049h\x1b[1;1H\x1b[42m\x1b[2K\x1b[6;1H\x1b[41m\x1b[2K\x1b[0m");
         let frame = vt.frame();
-        assert_eq!(padding_background(&frame, None), None);
+        assert_eq!(ground_bg(&frame, None), Some(Some(vt::theme().palette16[2])));
         let mut runs = Vec::new();
-        padding_runs(&frame, None, |edge, cells, color| runs.push((edge, cells, color)));
+        padding_runs(&frame, Some(vt::theme().palette16[2]), |edge, cells, color| runs.push((edge, cells, color)));
         assert_eq!(runs, [
             (GridEdge::Top, 0..8, hsla(vt::theme().palette16[2])),
             (GridEdge::Bottom, 0..8, hsla(vt::theme().palette16[1])),
-            (GridEdge::Left, 0..1, hsla(vt::theme().palette16[2])),
+            (GridEdge::Left, 0..5, hsla(vt::theme().palette16[2])),
             (GridEdge::Left, 5..6, hsla(vt::theme().palette16[1])),
-            (GridEdge::Right, 0..1, hsla(vt::theme().palette16[2])),
+            (GridEdge::Right, 0..5, hsla(vt::theme().palette16[2])),
             (GridEdge::Right, 5..6, hsla(vt::theme().palette16[1])),
         ]);
     }
