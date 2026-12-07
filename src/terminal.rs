@@ -200,7 +200,6 @@ struct Grid {
 
 #[derive(Clone, Copy)]
 struct ResizeLock {
-    freeze: bool,
     since: Instant,
 }
 
@@ -838,10 +837,8 @@ impl TerminalView {
             self.resize_lock.set(None);
         }
         // A slide holds every pane's grid, so the program hears one size when it
-        // lands instead of one per frame. The freeze flag is the same for all
-        // panes today; the lock itself is enough.
-        if let Some(lock) = self.resize_lock.get() {
-            let _ = lock.freeze;
+        // lands instead of one per frame.
+        if self.resize_lock.get().is_some() {
             return;
         }
         self.grid.borrow_mut().fit(cols, rows, cell, scale);
@@ -859,8 +856,8 @@ impl TerminalView {
         self.fit(cols, rows, cell, scale);
     }
 
-    pub(crate) fn lock_resize(&mut self, freeze: bool) {
-        self.resize_lock.set(Some(ResizeLock { freeze, since: Instant::now() }));
+    pub(crate) fn lock_resize(&mut self) {
+        self.resize_lock.set(Some(ResizeLock { since: Instant::now() }));
     }
 
     pub(crate) fn unlock_resize(&mut self, forget_told: bool) {
@@ -3982,7 +3979,7 @@ mod tests {
         let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 40), cx));
         cx.run_until_parked();
         terminal.update(cx, |terminal, _| {
-            terminal.lock_resize(true);
+            terminal.lock_resize();
             let mut lock = terminal.resize_lock.get().unwrap();
             lock.since = Instant::now() - Duration::from_millis(400);
             terminal.resize_lock.set(Some(lock));
