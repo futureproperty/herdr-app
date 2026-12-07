@@ -74,13 +74,12 @@ impl AppWindow {
     }
 
     /// Keeps a slide's terminals out of resize until it ends, so each program hears one size.
-    fn lock_panes(&mut self, ids: &[String], freeze: &HashSet<String>, cx: &mut Context<Self>) {
+    fn lock_panes(&mut self, ids: &[String], cx: &mut Context<Self>) {
         for id in ids {
             if let Some(t) = self.terms.get(id) {
                 let view = t.view.clone();
-                let frozen = freeze.contains(id);
                 view.update(cx, |view, cx| {
-                    view.lock_resize(frozen);
+                    view.lock_resize();
                     cx.notify();
                 });
             }
@@ -146,7 +145,6 @@ impl AppWindow {
         key: String,
         targets: Vec<SlideTarget>,
         held_ids: Vec<String>,
-        freeze: HashSet<String>,
         forget: HashSet<String>,
         secs: f32,
         window: &mut Window,
@@ -154,7 +152,7 @@ impl AppWindow {
         on_done: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
         self.finish_slide(&key, cx);
-        self.lock_panes(&held_ids, &freeze, cx);
+        self.lock_panes(&held_ids, cx);
         let slide_id = self.slides.next_id;
         self.slides.next_id += 1;
         let finish_targets = targets.clone();
@@ -267,7 +265,6 @@ impl AppWindow {
         }
         let chain = self.share_chain(pane);
         let held_ids: Vec<String> = tab.root.panes().into_iter().map(|n| n.id.clone()).collect();
-        let freeze: HashSet<String> = held_ids.iter().cloned().collect();
         if unzooming {
             self.model.toggle_zoom(pane);
             let Some(tab) = self.model.tab(&tab_id) else { return };
@@ -287,7 +284,7 @@ impl AppWindow {
                 from: 60.0,
                 to: *weight,
             }).collect();
-            self.start_slide(tab_id, targets, held_ids, freeze, forget, Self::ZOOM_SLIDE_SECS, window, cx, |_, _| {});
+            self.start_slide(tab_id, targets, held_ids, forget, Self::ZOOM_SLIDE_SECS, window, cx, |_, _| {});
         } else {
             let settled_sizes: Vec<_> = self.zoomed_size(&tab, pane, window).map(|size| vec![(pane.to_owned(), size)]).unwrap_or_default();
             let moving: HashSet<String> = HashSet::from([pane.to_owned()]);
@@ -300,7 +297,7 @@ impl AppWindow {
                 to: 60.0,
             }).collect();
             let id = pane.to_owned();
-            self.start_slide(tab_id, targets, held_ids, freeze, forget, Self::ZOOM_SLIDE_SECS, window, cx, move |this, _cx| {
+            self.start_slide(tab_id, targets, held_ids, forget, Self::ZOOM_SLIDE_SECS, window, cx, move |this, _cx| {
                 this.model.toggle_zoom(&id);
                 for (node, weight) in &restore {
                     if let Some(n) = this.find_node_mut(node) {
@@ -342,7 +339,6 @@ impl AppWindow {
         let settled_sizes: Vec<_> = survivors.iter().filter_map(|id| {
             self.initial_size(&final_root, id, window).map(|size| (id.clone(), size))
         }).collect();
-        let freeze: HashSet<String> = held_ids.iter().cloned().collect();
         let forget = self.pre_settle(&survivors, &settled_sizes, window, cx);
         let targets = from.iter().map(|(id, weight)| SlideTarget::Weight {
             id: id.clone(),
@@ -351,7 +347,7 @@ impl AppWindow {
         }).collect();
         let closing = pane.to_owned();
         self.slides.closing_panes.insert(closing.clone());
-        self.start_slide(tab_id, targets, held_ids, freeze, forget, Self::SLIDE_SECS, window, cx, move |this, cx| {
+        self.start_slide(tab_id, targets, held_ids, forget, Self::SLIDE_SECS, window, cx, move |this, cx| {
             if ended {
                 this.model.remove_pane_evenly(&closing);
                 this.slides.closing_panes.remove(&closing);
@@ -385,7 +381,6 @@ impl AppWindow {
         self.finish_all_slides(cx);
         let Some(tab) = self.model.tab(&tab_id).cloned() else { return };
         let held_ids: Vec<String> = tab.root.panes().into_iter().map(|n| n.id.clone()).collect();
-        let freeze: HashSet<String> = held_ids.iter().cloned().collect();
         if let Some(mut from) = visible_sibling_weights(&tab.root, pane) {
             // A split inside a pane's own row takes half of its share. The
             // slide starts from the share it had, so it hands the new pane
@@ -420,7 +415,7 @@ impl AppWindow {
                 from: *weight,
                 to: 1.0,
             }).collect();
-            self.start_slide(tab_id, targets, held_ids, freeze, forget, Self::SLIDE_SECS, window, cx, |_, _| {});
+            self.start_slide(tab_id, targets, held_ids, forget, Self::SLIDE_SECS, window, cx, |_, _| {});
             return;
         }
         let end = match tab.root.find(pane).and_then(|n| n.size) {
@@ -441,7 +436,7 @@ impl AppWindow {
             n.size = Some(Span::Weight { weight: start });
         }
         let targets = vec![SlideTarget::Weight { id: pane.to_owned(), from: start, to: end }];
-        self.start_slide(tab_id, targets, held_ids, freeze, forget, Self::SLIDE_SECS, window, cx, |_, _| {});
+        self.start_slide(tab_id, targets, held_ids, forget, Self::SLIDE_SECS, window, cx, |_, _| {});
     }
 
     pub(super) fn slide_chrome_node(&mut self, id: &str, mode: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -519,7 +514,6 @@ impl AppWindow {
         // one toggle reads as two renders. A sidebar changes the width, where
         // the rewrap has to be in place before the first frame or the text
         // visibly jumps as it slides.
-        let freeze: HashSet<String> = held_ids.iter().cloned().collect();
         let forget: HashSet<String> = if tall {
             HashSet::new()
         } else {
@@ -546,7 +540,7 @@ impl AppWindow {
         }
         let node_id = id.to_owned();
         let targets = vec![SlideTarget::Px { id: id.to_owned(), from, to }];
-        self.start_slide(key, targets, held_ids, freeze, forget, Self::SLIDE_SECS, window, cx, move |this, _cx| {
+        self.start_slide(key, targets, held_ids, forget, Self::SLIDE_SECS, window, cx, move |this, _cx| {
             if let Some(n) = this.chrome.find_mut(&node_id) {
                 n.min = orig_min;
                 n.size = orig_size;
